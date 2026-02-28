@@ -11,7 +11,7 @@ import { useTranslation } from "react-i18next";
 export const MultiplayerSetup = () => {
   const { t } = useTranslation();
   const [searchParams] = useSearchParams();
-  const { hostGame, joinGame, hostId } = usePeer();
+  const { hostGame, joinGame, hostId, peer, isConnecting } = usePeer();
   const [showJoinForm, setShowJoinForm] = useState(searchParams.get("gameId") != undefined);
   const [showHostForm, setShowHostForm] = useState(false);
   const [joinId, setJoinId] = useState(showJoinForm ? searchParams.get("gameId") : "");
@@ -34,12 +34,23 @@ export const MultiplayerSetup = () => {
       toast.error("Please enter your username!");
       return;
     }
+    if (!peer) {
+      toast.error("Still connecting. Please wait a moment and try again.");
+      return;
+    }
+    if (isConnecting) {
+      return;
+    }
     joinGame(joinId.trim(), username.trim());
   };
 
   const handleHost = () => {
     if (!username.trim()) {
       toast.error("Please enter your username!");
+      return;
+    }
+    if (!peer) {
+      toast.error("Still connecting. Please wait a moment and try again.");
       return;
     }
     hostGame(username.trim());
@@ -90,6 +101,7 @@ export const MultiplayerSetup = () => {
             />
             <Button
               onClick={handleHost}
+              disabled={!peer}
               className="w-full bg-primary hover:bg-primary/90"
             >
               Start Hosting
@@ -123,9 +135,10 @@ export const MultiplayerSetup = () => {
             />
             <Button
               onClick={handleJoin}
+              disabled={!peer || isConnecting}
               className="w-full bg-primary hover:bg-primary/90"
             >
-              Join Game
+              {isConnecting ? "Connecting…" : "Join Game"}
             </Button>
             <Button
               variant="ghost"

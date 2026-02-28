@@ -10,6 +10,7 @@ interface PeerContextType {
   connections: Record<string, DataConnection>;
   hostId: string | null;
   isHost: boolean;
+  isConnecting: boolean;
   hostGame: (username: string) => void;
   joinGame: (hostId: string, username: string) => void;
   sendGameState: (state: GameState) => void;
@@ -25,6 +26,7 @@ export const PeerProvider = ({ children }: { children: React.ReactNode }) => {
   const [connections, setConnections] = useState<Record<string, DataConnection>>({});
   const [hostId, setHostId] = useState<string | null>(null);
   const [isHost, setIsHost] = useState(false);
+  const [isConnecting, setIsConnecting] = useState(false);
   const { gameState, setGameState, addPlayer, removePlayer, submitMrWhiteGuess, submitVote, submitDescription } = useGame();
 
   useEffect(() => {
@@ -46,17 +48,25 @@ export const PeerProvider = ({ children }: { children: React.ReactNode }) => {
 
       // Monitor ICE connection state - [unexpected disconnect handling]
       const pc = conn.peerConnection;
-      pc.oniceconnectionstatechange = () => {
-        console.log("ICE state:", pc.iceConnectionState);
-        if (["disconnected", "failed"].includes(pc.iceConnectionState)) {
-          console.log("ICE disconnect detected");
-          removePlayer(conn.peer);
-          conn.close();
-        }
-      };
+      if (pc) {
+        pc.oniceconnectionstatechange = () => {
+          console.log("ICE state:", pc.iceConnectionState);
+          if (["disconnected", "failed"].includes(pc.iceConnectionState)) {
+            console.log("ICE disconnect detected");
+            removePlayer(conn.peer);
+            conn.close();
+          }
+        };
+      }
       
       conn.on("open", () => {
-        setConnections(prev => ({ ...prev, [conn.peer]: conn }));
+        setConnections(prev => {
+          const existing = prev[conn.peer];
+          if (existing && existing !== conn) {
+            try { existing.close(); } catch (_) {}
+          }
+          return { ...prev, [conn.peer]: conn };
+        });
 
         if (gameState) {
           conn.send({ type: "GAME_STATE", state: gameState });
@@ -66,12 +76,14 @@ export const PeerProvider = ({ children }: { children: React.ReactNode }) => {
       conn.on("close", () => {
         console.log("Connection closed with:", conn.peer);
 
-        removePlayer(conn.peer);
-        toast.error(`${gameState.players.find(p => p.id === conn.peer)?.name || 'A player'} disconnected`);
-
         setConnections(prev => {
           const newConnections = { ...prev };
+          const wasActiveConnection = newConnections[conn.peer] === conn;
           delete newConnections[conn.peer];
+          if (wasActiveConnection) {
+            removePlayer(conn.peer);
+            toast.error(`${gameState.players.find(p => p.id === conn.peer)?.name || 'A player'} disconnected`);
+          }
           return newConnections;
         });
       });
@@ -131,13 +143,26 @@ export const PeerProvider = ({ children }: { children: React.ReactNode }) => {
     toast.success(`Game hosted! Share this ID with players: ${peer.id}`);
   };
 
-  const joinGame = (hostId: string, username: string) => {
-    if (!peer) return;
-    
-    const conn = peer.connect(hostId);
+  const joinGame = (gameIdToJoin: string, username: string) => {
+    if (!peer) {
+      toast.error("Still connecting to game network. Please wait a moment and try again.");
+      return;
+    }
+    if (hostId) {
+      toast.error("You are already in a game.");
+      return;
+    }
+    if (isConnecting) {
+      toast.error("Connection in progress. Please wait.");
+      return;
+    }
+
+    setIsConnecting(true);
+    const conn = peer.connect(gameIdToJoin);
     console.log("Joining game with peer ID:", peer.id);
 
     const cleanupClient = () => {
+      setIsConnecting(false);
       if (!peer.disconnected) {
         console.log("Disconnecting peer");
         peer.destroy();
@@ -148,10 +173,16 @@ export const PeerProvider = ({ children }: { children: React.ReactNode }) => {
     
     //Client connection events
     conn.on("open", () => {
-      setConnections(prev => ({ ...prev, [hostId]: conn }));
-      setHostId(hostId);
+      setIsConnecting(false);
+      setConnections(prev => ({ ...prev, [gameIdToJoin]: conn }));
+      setHostId(gameIdToJoin);
       conn.send({ type: "JOIN_GAME", username });
       toast.success("Connected to game!");
+    });
+
+    conn.on("error", () => {
+      setIsConnecting(false);
+      toast.error("Could not connect to game. Check the game ID and try again.");
     });
 
     conn.on("data", (data: any) => {
@@ -163,10 +194,11 @@ export const PeerProvider = ({ children }: { children: React.ReactNode }) => {
     });
 
     conn.on("close", () => {
+      setIsConnecting(false);
       console.log("Connection closed with host");
       setConnections(prev => {
         const newConnections = { ...prev };
-        delete newConnections[hostId];
+        delete newConnections[gameIdToJoin];
         return newConnections;
       });
       setHostId(null);
@@ -205,6 +237,7 @@ export const PeerProvider = ({ children }: { children: React.ReactNode }) => {
         connections,
         hostId,
         isHost,
+        isConnecting,
         hostGame,
         joinGame,
         sendGameState,
